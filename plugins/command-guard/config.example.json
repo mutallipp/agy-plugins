@@ -1,0 +1,16 @@
+{
+  "disabledRules": [],
+  "reasons": {
+    "maven": "Direct Maven commands are blocked. Use your project's Maven wrapper script or build skill instead.",
+    "node": "Direct Node toolchain commands are blocked. Use your project's Node runner script or build skill instead."
+  },
+  "extraRules": [
+    {
+      "id": "custom-deploy-confirm",
+      "pattern": "\\bmy-deploy-cli\\s+apply\\b",
+      "decision": "force_ask",
+      "reason": "Deployment command requires explicit confirmation.",
+      "matchSanitized": true
+    }
+  ]
+}

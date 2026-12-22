@@ -1,0 +1,8 @@
+{
+  "name": "tool-supervisor",
+  "displayName": "Tool Supervisor",
+  "version": "1.0.0",
+  "description": "Post-edit AI code review hook that evaluates file edits against Markdown rule files using configurable external or local models.",
+  "author": "mutallipp",
+  "repository": "https://github.com/mutallipp/agy-plugins"
+}

@@ -1,0 +1,33 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Check shared module sync
+        run: node scripts/sync-shared.mjs --check
+      - name: Validate plugin manifests and hooks JSON
+        run: |
+          node --input-type=module -e '
+            import { readFileSync } from "node:fs";
+            for (const file of [
+              "plugins/command-guard/plugin.json",
+              "plugins/command-guard/hooks.json",
+              "plugins/tool-supervisor/plugin.json",
+              "plugins/tool-supervisor/hooks.json",
+            ]) {
+              JSON.parse(readFileSync(file, "utf8"));
+              console.log("OK:", file);
+            }
+          '
+      - name: Run unit tests
+        run: npm test

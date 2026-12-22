@@ -1,0 +1,28 @@
+{
+  "tool-supervisor": {
+    "PreToolUse": [
+      {
+        "matcher": "edit_file|write_file|replace_file_content|multi_replace_file_content|write_to_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node --no-warnings ./scripts/pre-tool.ts",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "edit_file|write_file|replace_file_content|multi_replace_file_content|write_to_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node --no-warnings ./scripts/post-tool.ts",
+            "timeout": 60
+          }
+        ]
+      }
+    ]
+  }
+}

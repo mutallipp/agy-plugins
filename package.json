@@ -1,0 +1,16 @@
+{
+  "name": "agy-plugins",
+  "private": true,
+  "type": "module",
+  "version": "1.0.0",
+  "description": "Antigravity plugins monorepo with zero-dependency TypeScript hooks and shared model client",
+  "scripts": {
+    "sync": "node scripts/sync-shared.mjs",
+    "sync:check": "node scripts/sync-shared.mjs --check",
+    "test": "node --no-warnings --test shared/model-client/index.test.ts plugins/command-guard/tests/guard.test.ts plugins/tool-supervisor/tests/supervisor.test.ts",
+    "validate": "agy plugin validate --strict ./plugins/command-guard && agy plugin validate --strict ./plugins/tool-supervisor"
+  },
+  "engines": {
+    "node": ">=22.6.0"
+  }
+}

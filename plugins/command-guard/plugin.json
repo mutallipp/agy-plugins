@@ -1,0 +1,8 @@
+{
+  "name": "command-guard",
+  "displayName": "Command Guard",
+  "version": "1.0.0",
+  "description": "PreToolUse guard for run_command that blocks direct Maven/Node invocations, tool misuse, and high-risk shell commands with optional local overrides.",
+  "author": "mutallipp",
+  "repository": "https://github.com/mutallipp/agy-plugins"
+}

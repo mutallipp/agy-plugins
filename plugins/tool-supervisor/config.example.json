@@ -1,0 +1,19 @@
+{
+  "enabled": true,
+  "timeoutMs": 60000,
+  "maxConcurrency": 6,
+  "maxRuleLines": 100,
+  "maxFileContextChars": 16000,
+  "defaultModel": "ollama/qwen2.5-coder:14b",
+  "modelOverride": null,
+  "extends": [],
+  "reviewers": [
+    {
+      "name": "typescript-safety",
+      "enabled": true,
+      "model": "ollama/qwen2.5-coder:14b",
+      "filePatterns": ["**/*.ts", "**/*.tsx"],
+      "rulesFiles": ["~/rules/typescript-safety.md"]
+    }
+  ]
+}

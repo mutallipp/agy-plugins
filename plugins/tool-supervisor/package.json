@@ -1,0 +1,5 @@
+{
+  "name": "tool-supervisor",
+  "private": true,
+  "type": "module"
+}
