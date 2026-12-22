@@ -251,6 +251,7 @@ export async function handlePostToolUse(
       convId,
       {
         filePath: displayPath,
+        absolutePath: targetPath,
         status,
         reviewerCount: matchedReviewers.length,
         findingCount,

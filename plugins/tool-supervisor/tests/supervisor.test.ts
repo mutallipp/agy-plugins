@@ -10,6 +10,7 @@ import { matchesAnyGlob, parseRuleFrontmatter, resolveMatchedReviewers } from ".
 import { handlePostToolUse } from "../scripts/post-tool.ts";
 import { handlePreInvocation } from "../scripts/pre-invocation.ts";
 import { handlePreToolUse } from "../scripts/pre-tool.ts";
+import { formatUiStatusMarkdown } from "../scripts/lib/ui-notice.ts";
 
 describe("rules frontmatter and glob matching", () => {
   it("parses YAML frontmatter including filePatterns and enabled flag", () => {
@@ -222,7 +223,7 @@ Methods must not take more than 3 parameters.`,
       assert.equal(uiNotice.injectSteps?.[0]?.systemMessage?.systemMessage, "");
       assert.match(
         uiNotice.injectSteps?.[0]?.systemMessage?.metadata?.user_markdown ?? "",
-        /⚠️ `tool-supervisor`：`src\/main\/java\/OrderService\.java` 发现 1 条规则问题/,
+        /^> ⚠️ \*\*Tool Supervisor\*\* · \[OrderService\.java\]\(file:\/\/.*OrderService\.java\) · \*\*发现 1 条问题\*\*（已反馈修正） · 1 组 · `gw\/lite`/,
       );
       assert.deepEqual(
         handlePreInvocation({ conversationId: convId }, { uiQueueDir: path.join(tmpDir, "ui-queue") }),
@@ -288,7 +289,7 @@ Methods must not take more than 3 parameters.`,
       assert.equal(errNotice.injectSteps?.[0]?.systemMessage?.systemMessage, "");
       assert.match(
         errNotice.injectSteps?.[0]?.systemMessage?.metadata?.user_markdown ?? "",
-        /ℹ️ `tool-supervisor`：`app\.ts` 审查异常已放行（1\/1 组失败，详见日志）/,
+        /^> ℹ️ \*\*Tool Supervisor\*\* · \[app\.ts\]\(file:\/\/.*app\.ts\) · 审查异常已放行（1\/1 组失败 · 详见日志）$/,
       );
     } finally {
       rmSync(tmpDir, { recursive: true, force: true });
@@ -354,13 +355,49 @@ Methods must not take more than 3 parameters.`,
       };
       const md = batchNotice.injectSteps?.[0]?.systemMessage?.metadata?.user_markdown ?? "";
       const lines = md.split("\n");
-      assert.equal(lines.length, 2);
-      assert.match(lines[0], /✅ `tool-supervisor`：`a\.ts` 通过/);
-      assert.match(lines[1], /✅ `tool-supervisor`：`b\.ts` 通过/);
+      assert.equal(lines.length, 3);
+      assert.equal(lines[0], "> **Tool Supervisor** · 全部通过 · `local/m`");
+      assert.match(lines[1], /^> - ✅ \[a\.ts\]\(file:\/\/.*a\.ts\) · 通过 · 1 组 · \d+\.\ds$/);
+      assert.match(lines[2], /^> - ✅ \[b\.ts\]\(file:\/\/.*b\.ts\) · 通过 · 1 组 · \d+\.\ds$/);
       assert.doesNotMatch(md, /c\.ts/);
       assert.deepEqual(handlePreInvocation({ conversationId: convId }, { uiQueueDir }), {});
     } finally {
       rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it("disambiguates duplicate basenames across different directories in batch UI", (): void => {
+    const markdown = formatUiStatusMarkdown([
+      {
+        filePath: "svc-a/index.ts",
+        absolutePath: "/repo/svc-a/index.ts",
+        status: "passed",
+        reviewerCount: 2,
+        findingCount: 0,
+        errorCount: 0,
+        models: ["local/m"],
+        durationMs: 1200,
+        createdAt: Date.now(),
+      },
+      {
+        filePath: "svc-b/index.ts",
+        absolutePath: "/repo/svc-b/index.ts",
+        status: "issues",
+        reviewerCount: 2,
+        findingCount: 3,
+        errorCount: 0,
+        models: ["local/m"],
+        durationMs: 2400,
+        createdAt: Date.now(),
+      },
+    ]);
+    assert.equal(
+      markdown,
+      [
+        "> **Tool Supervisor** · 1 项发现问题 · 1 项通过 · `local/m`",
+        "> - ✅ [svc-a/index.ts](file:///repo/svc-a/index.ts) · 通过 · 2 组 · 1.2s",
+        "> - ⚠️ [svc-b/index.ts](file:///repo/svc-b/index.ts) · **发现 3 条问题**（已反馈修正） · 2 组 · 2.4s",
+      ].join("\n"),
+    );
   });
 });

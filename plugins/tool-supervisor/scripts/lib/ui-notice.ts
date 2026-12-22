@@ -1,11 +1,13 @@
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 
 export type UiStatusKind = "passed" | "issues" | "error";
 
 export interface UiStatusEntry {
   filePath: string;
+  absolutePath?: string;
   status: UiStatusKind;
   reviewerCount: number;
   findingCount: number;
@@ -65,6 +67,7 @@ function isValidUiStatusEntry(value: unknown): value is UiStatusEntry {
   const record = value as Record<string, unknown>;
   return (
     typeof record.filePath === "string" &&
+    (record.absolutePath === undefined || typeof record.absolutePath === "string") &&
     (record.status === "passed" || record.status === "issues" || record.status === "error") &&
     typeof record.reviewerCount === "number" &&
     typeof record.findingCount === "number" &&
@@ -124,20 +127,106 @@ function formatDurationSeconds(durationMs: number): string {
   return (Math.max(0, durationMs) / 1000).toFixed(1);
 }
 
-/** 将队列记录格式化为简洁的内联 Markdown 状态行。 */
+function resolveStatusIcon(status: UiStatusKind): string {
+  if (status === "issues") return "⚠️";
+  if (status === "error") return "ℹ️";
+  return "✅";
+}
+
+function getEntryKeyPath(entry: UiStatusEntry): string {
+  return entry.absolutePath ?? entry.filePath;
+}
+
+function collectDisambiguatedBasenames(entries: UiStatusEntry[]): Set<string> {
+  const pathsByBase = new Map<string, Set<string>>();
+  for (const entry of entries) {
+    const full = getEntryKeyPath(entry);
+    const base = path.basename(full);
+    const seen = pathsByBase.get(base) ?? new Set<string>();
+    seen.add(full);
+    pathsByBase.set(base, seen);
+  }
+  const duplicates = new Set<string>();
+  for (const [base, seen] of pathsByBase.entries()) {
+    if (seen.size > 1) duplicates.add(base);
+  }
+  return duplicates;
+}
+
+function formatFileLink(entry: UiStatusEntry, duplicateBasenames: Set<string>): string {
+  const rawPath = getEntryKeyPath(entry);
+  const base = path.basename(rawPath);
+  const parent = path.basename(path.dirname(rawPath));
+  const label = duplicateBasenames.has(base) && parent && parent !== "."
+    ? `${parent}/${base}`
+    : base;
+  const absPath = entry.absolutePath ?? (path.isAbsolute(entry.filePath) ? entry.filePath : undefined);
+  return absPath ? `[${label}](${pathToFileURL(absPath).href})` : `\`${label}\``;
+}
+
+function resolveSharedModel(entries: UiStatusEntry[]): string | undefined {
+  if (entries.length === 0) return undefined;
+  let shared: string | undefined;
+  for (const entry of entries) {
+    if (entry.models.length !== 1) return undefined;
+    if (shared === undefined) shared = entry.models[0];
+    else if (shared !== entry.models[0]) return undefined;
+  }
+  return shared;
+}
+
+function formatEntryBody(entry: UiStatusEntry, includeModels: boolean): string {
+  const seconds = formatDurationSeconds(entry.durationMs);
+  const modelPart = includeModels && entry.models.length > 0 ? ` · \`${entry.models.join(", ")}\`` : "";
+  if (entry.status === "issues") {
+    return `**发现 ${entry.findingCount} 条问题**（已反馈修正） · ${entry.reviewerCount} 组${modelPart} · ${seconds}s`;
+  }
+  if (entry.status === "error") {
+    return `审查异常已放行（${entry.errorCount}/${entry.reviewerCount} 组失败 · 详见日志）`;
+  }
+  const errSuffix = entry.errorCount > 0 ? ` · ${entry.errorCount} 组失败已忽略` : "";
+  return `通过 · ${entry.reviewerCount} 组${modelPart} · ${seconds}s${errSuffix}`;
+}
+
+function formatBatchHeader(entries: UiStatusEntry[], sharedModel?: string): string {
+  let passedCount = 0;
+  let issueCount = 0;
+  let errorCount = 0;
+  for (const entry of entries) {
+    if (entry.status === "issues") issueCount += 1;
+    else if (entry.status === "error") errorCount += 1;
+    else passedCount += 1;
+  }
+  const parts: string[] = [];
+  if (issueCount === 0 && errorCount === 0) {
+    parts.push("全部通过");
+  } else {
+    if (issueCount > 0) parts.push(`${issueCount} 项发现问题`);
+    if (errorCount > 0) parts.push(`${errorCount} 项异常放行`);
+    if (passedCount > 0) parts.push(`${passedCount} 项通过`);
+  }
+  if (sharedModel) parts.push(`\`${sharedModel}\``);
+  return parts.join(" · ");
+}
+
+/** 将队列记录格式化为紧凑的 Markdown 引用块（单条一行，多条分组列表）。 */
 export function formatUiStatusMarkdown(entries: UiStatusEntry[]): string {
-  return entries
-    .map((entry): string => {
-      const modelsLabel = entry.models.length > 0 ? entry.models.join(", ") : "unknown";
-      const seconds = formatDurationSeconds(entry.durationMs);
-      if (entry.status === "issues") {
-        return `⚠️ \`tool-supervisor\`：\`${entry.filePath}\` 发现 ${entry.findingCount} 条规则问题（${entry.reviewerCount} 个规则组，${modelsLabel}，${seconds}s，已反馈给 Agent 修正）`;
-      }
-      if (entry.status === "error") {
-        return `ℹ️ \`tool-supervisor\`：\`${entry.filePath}\` 审查异常已放行（${entry.errorCount}/${entry.reviewerCount} 组失败，详见日志）`;
-      }
-      const errSuffix = entry.errorCount > 0 ? `，${entry.errorCount} 组失败已忽略` : "";
-      return `✅ \`tool-supervisor\`：\`${entry.filePath}\` 通过（${entry.reviewerCount} 个规则组，${modelsLabel}，${seconds}s${errSuffix}）`;
-    })
-    .join("\n");
+  if (entries.length === 0) return "";
+  const duplicateBasenames = collectDisambiguatedBasenames(entries);
+  if (entries.length === 1) {
+    const entry = entries[0];
+    const icon = resolveStatusIcon(entry.status);
+    const link = formatFileLink(entry, duplicateBasenames);
+    return `> ${icon} **Tool Supervisor** · ${link} · ${formatEntryBody(entry, true)}`;
+  }
+
+  const sharedModel = resolveSharedModel(entries);
+  const header = formatBatchHeader(entries, sharedModel);
+  const includeModels = sharedModel === undefined;
+  const rows = entries.map((entry): string => {
+    const icon = resolveStatusIcon(entry.status);
+    const link = formatFileLink(entry, duplicateBasenames);
+    return `> - ${icon} ${link} · ${formatEntryBody(entry, includeModels)}`;
+  });
+  return [`> **Tool Supervisor** · ${header}`, ...rows].join("\n");
 }
