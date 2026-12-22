@@ -15,6 +15,7 @@ export interface ReviewerConfig {
 
 export interface SupervisorConfig {
   enabled: boolean;
+  showUiStatus: boolean;
   timeoutMs: number;
   maxConcurrency: number;
   maxRuleLines: number;
@@ -145,6 +146,7 @@ export function loadSupervisorConfig(
 
   return {
     enabled: root.enabled !== false,
+    showUiStatus: root.showUiStatus !== false,
     timeoutMs: positiveInt(root.timeoutMs, DEFAULT_TIMEOUT_MS),
     maxConcurrency: positiveInt(root.maxConcurrency, DEFAULT_MAX_CONCURRENCY),
     maxRuleLines: positiveInt(root.maxRuleLines, DEFAULT_MAX_RULE_LINES),

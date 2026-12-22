@@ -23,6 +23,13 @@
           }
         ]
       }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "node --no-warnings ./scripts/pre-invocation.ts",
+        "timeout": 5
+      }
     ]
   }
 }

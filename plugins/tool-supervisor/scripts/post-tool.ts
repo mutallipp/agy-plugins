@@ -8,6 +8,7 @@ import { callModel, loadModelsConfig, type AgyModelsConfig } from "./lib/model-c
 import { buildReviewPrompt, parseReviewResponse, type ReviewFinding } from "./lib/prompt.ts";
 import { resolveMatchedReviewers } from "./lib/rules.ts";
 import { extractTargetFilePath, takeSnapshot } from "./lib/snapshot.ts";
+import { enqueueUiStatus } from "./lib/ui-notice.ts";
 
 interface PostToolHookInput {
   conversationId?: unknown;
@@ -40,6 +41,7 @@ export interface PostToolDeps {
   fetchImpl?: typeof fetch;
   env?: NodeJS.ProcessEnv;
   disableLog?: boolean;
+  uiQueueDir?: string;
 }
 
 const LOG_PATH = path.join(os.tmpdir(), "agy-tool-supervisor.log");
@@ -180,6 +182,8 @@ export async function handlePostToolUse(
     ? path.relative(path.resolve(cwd), targetPath)
     : targetPath;
 
+  const startedAt = performance.now();
+  const usedModels = new Set<string>();
   const outcomes = await runWithConcurrency(
     matchedReviewers,
     supervisorConfig.maxConcurrency,
@@ -188,6 +192,7 @@ export async function handlePostToolUse(
       if (!model) {
         return { reviewerName: entry.reviewer.name, error: "no model configured" };
       }
+      usedModels.add(model);
       try {
         const prompt = buildReviewPrompt({
           reviewerName: entry.reviewer.name,
@@ -223,13 +228,39 @@ export async function handlePostToolUse(
   );
 
   const issues: ReviewerFindings[] = [];
+  let errorCount = 0;
   for (const outcome of outcomes) {
     if (!outcome) continue;
     if ("error" in outcome) {
+      errorCount += 1;
       appendLog(`reviewer ${outcome.reviewerName} failed: ${outcome.error}`, deps.disableLog);
       continue;
     }
     issues.push(outcome);
+  }
+
+  const findingCount = issues.reduce((sum, item) => sum + item.findings.length, 0);
+  if (supervisorConfig.showUiStatus) {
+    const status =
+      issues.length > 0
+        ? "issues"
+        : errorCount === matchedReviewers.length
+          ? "error"
+          : "passed";
+    enqueueUiStatus(
+      convId,
+      {
+        filePath: displayPath,
+        status,
+        reviewerCount: matchedReviewers.length,
+        findingCount,
+        errorCount,
+        models: [...usedModels],
+        durationMs: Math.round(performance.now() - startedAt),
+        createdAt: Date.now(),
+      },
+      deps.uiQueueDir,
+    );
   }
 
   if (issues.length === 0) return {};

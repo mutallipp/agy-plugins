@@ -8,6 +8,7 @@ import { buildCurrentFileContext, buildUnifiedDiff } from "../scripts/lib/diff.t
 import { parseReviewResponse } from "../scripts/lib/prompt.ts";
 import { matchesAnyGlob, parseRuleFrontmatter, resolveMatchedReviewers } from "../scripts/lib/rules.ts";
 import { handlePostToolUse } from "../scripts/post-tool.ts";
+import { handlePreInvocation } from "../scripts/pre-invocation.ts";
 import { handlePreToolUse } from "../scripts/pre-tool.ts";
 
 describe("rules frontmatter and glob matching", () => {
@@ -177,8 +178,10 @@ Methods must not take more than 3 parameters.`,
         },
         {
           disableLog: true,
+          uiQueueDir: path.join(tmpDir, "ui-queue"),
           supervisorConfig: {
             enabled: true,
+            showUiStatus: true,
             timeoutMs: 5000,
             maxConcurrency: 2,
             maxRuleLines: 100,
@@ -210,6 +213,21 @@ Methods must not take more than 3 parameters.`,
       assert.match(postRes.overwriteResult, /Edited OrderService\.java/);
       assert.match(postRes.overwriteResult, /\[tool-supervisor\]/);
       assert.match(postRes.overwriteResult, /L2: \[java-methods\] Wrap 4 params/);
+
+      // 5. PreInvocation renders user_markdown once, then returns {}
+      const uiNotice = handlePreInvocation(
+        { conversationId: convId },
+        { uiQueueDir: path.join(tmpDir, "ui-queue") },
+      ) as { injectSteps?: Array<{ systemMessage?: { systemMessage?: string; metadata?: { user_markdown?: string } } }> };
+      assert.equal(uiNotice.injectSteps?.[0]?.systemMessage?.systemMessage, "");
+      assert.match(
+        uiNotice.injectSteps?.[0]?.systemMessage?.metadata?.user_markdown ?? "",
+        /⚠️ `tool-supervisor`：`src\/main\/java\/OrderService\.java` 发现 1 条规则问题/,
+      );
+      assert.deepEqual(
+        handlePreInvocation({ conversationId: convId }, { uiQueueDir: path.join(tmpDir, "ui-queue") }),
+        {},
+      );
     } finally {
       rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -241,8 +259,10 @@ Methods must not take more than 3 parameters.`,
         },
         {
           disableLog: true,
+          uiQueueDir: path.join(tmpDir, "ui-queue-err"),
           supervisorConfig: {
             enabled: true,
+            showUiStatus: true,
             timeoutMs: 5000,
             maxConcurrency: 2,
             maxRuleLines: 100,
@@ -261,6 +281,84 @@ Methods must not take more than 3 parameters.`,
       );
 
       assert.deepEqual(postRes, {});
+      const errNotice = handlePreInvocation(
+        { conversationId: "conv-err" },
+        { uiQueueDir: path.join(tmpDir, "ui-queue-err") },
+      ) as { injectSteps?: Array<{ systemMessage?: { systemMessage?: string; metadata?: { user_markdown?: string } } }> };
+      assert.equal(errNotice.injectSteps?.[0]?.systemMessage?.systemMessage, "");
+      assert.match(
+        errNotice.injectSteps?.[0]?.systemMessage?.metadata?.user_markdown ?? "",
+        /ℹ️ `tool-supervisor`：`app\.ts` 审查异常已放行（1\/1 组失败，详见日志）/,
+      );
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("emits passed status, batches multi-file notices, and respects showUiStatus=false", async () => {
+    const tmpDir = mkdtempSync(path.join(os.tmpdir(), "ts-ui-batch-"));
+    const runEditReview = async (
+      convId: string,
+      filePath: string,
+      callId: string,
+      content: string,
+      deps: Parameters<typeof handlePostToolUse>[1],
+    ): Promise<void> => {
+      handlePreToolUse({ conversationId: convId, cwd: tmpDir, toolCall: { id: callId, args: { Path: filePath } } });
+      writeFileSync(filePath, content);
+      await handlePostToolUse(
+        { conversationId: convId, cwd: tmpDir, toolCall: { id: callId, name: "edit_file", args: { Path: filePath } } },
+        deps,
+      );
+    };
+    try {
+      const uiQueueDir = path.join(tmpDir, "ui-queue");
+      const ruleFile = path.join(tmpDir, "ts.md");
+      const [fileA, fileB, fileC] = ["a.ts", "b.ts", "c.ts"].map((name) => path.join(tmpDir, name));
+      writeFileSync(ruleFile, "---\nfilePatterns:\n  - \"**/*.ts\"\n---\nRule body.");
+      for (const file of [fileA, fileB, fileC]) writeFileSync(file, "const v = 1;\n");
+
+      const convId = "conv-batch";
+      const baseDeps = {
+        disableLog: true,
+        uiQueueDir,
+        modelsConfig: {
+          providers: {
+            local: { baseUrl: "http://127.0.0.1:11434/v1", api: "openai-completions" as const },
+          },
+        },
+        fetchImpl: async () =>
+          new Response(
+            JSON.stringify({
+              choices: [{ message: { content: '{"passed":true,"summary":"ok","findings":[]}' } }],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          ),
+      };
+      const passConfig = {
+        enabled: true,
+        showUiStatus: true,
+        timeoutMs: 5000,
+        maxConcurrency: 2,
+        maxRuleLines: 100,
+        maxFileContextChars: 8000,
+        reviewers: [{ name: "ts-rule", enabled: true, backend: "model", model: "local/m", rulesFiles: [ruleFile] }],
+      };
+
+      await runEditReview(convId, fileA, "c1", "const v = 2;\n", { ...baseDeps, supervisorConfig: passConfig });
+      await runEditReview(convId, fileB, "c2", "const v = 2;\n", { ...baseDeps, supervisorConfig: passConfig });
+      await runEditReview(convId, fileC, "c3", "const v = 2;\n", { ...baseDeps, supervisorConfig: { ...passConfig, showUiStatus: false } });
+
+      const batchNotice = handlePreInvocation({ conversationId: convId }, { uiQueueDir }) as {
+        injectSteps?: Array<{ systemMessage?: { systemMessage?: string; metadata?: { user_markdown?: string } } }>;
+      };
+      const md = batchNotice.injectSteps?.[0]?.systemMessage?.metadata?.user_markdown ?? "";
+      const lines = md.split("\n");
+      assert.equal(lines.length, 2);
+      assert.match(lines[0], /✅ `tool-supervisor`：`a\.ts` 通过/);
+      assert.match(lines[1], /✅ `tool-supervisor`：`b\.ts` 通过/);
+      assert.doesNotMatch(md, /c\.ts/);
+      assert.deepEqual(handlePreInvocation({ conversationId: convId }, { uiQueueDir }), {});
     } finally {
       rmSync(tmpDir, { recursive: true, force: true });
     }
