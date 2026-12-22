@@ -220,11 +220,13 @@ Methods must not take more than 3 parameters.`,
         { conversationId: convId },
         { uiQueueDir: path.join(tmpDir, "ui-queue") },
       ) as { injectSteps?: Array<{ systemMessage?: { systemMessage?: string; metadata?: { user_markdown?: string } } }> };
+      const uiMd = uiNotice.injectSteps?.[0]?.systemMessage?.metadata?.user_markdown ?? "";
       assert.equal(uiNotice.injectSteps?.[0]?.systemMessage?.systemMessage, "");
-      assert.match(
-        uiNotice.injectSteps?.[0]?.systemMessage?.metadata?.user_markdown ?? "",
-        /^> ⚠️ \*\*Tool Supervisor\*\* · \[OrderService\.java\]\(file:\/\/.*OrderService\.java\) · \*\*发现 1 条问题\*\*（已反馈修正） · 1 组 · `gw\/lite`/,
-      );
+      assert.match(uiMd, /^<details>\n<summary>⚠️ <strong>Tool Supervisor<\/strong> · <code>OrderService\.java<\/code> · <strong>发现 1 条问题<\/strong>（<code>java-methods<\/code>） · 1 组 · <code>gw\/lite<\/code> · \d+\.\ds<\/summary>/);
+      assert.match(uiMd, /- \*\*java-rule\*\*/);
+      assert.match(uiMd, /\[L2\]\(file:\/\/.*OrderService\.java#L2\)/);
+      assert.match(uiMd, /Wrap 4 params into a command object/);
+      assert.match(uiMd, /\n\n<\/details>$/);
       assert.deepEqual(
         handlePreInvocation({ conversationId: convId }, { uiQueueDir: path.join(tmpDir, "ui-queue") }),
         {},
@@ -286,11 +288,11 @@ Methods must not take more than 3 parameters.`,
         { conversationId: "conv-err" },
         { uiQueueDir: path.join(tmpDir, "ui-queue-err") },
       ) as { injectSteps?: Array<{ systemMessage?: { systemMessage?: string; metadata?: { user_markdown?: string } } }> };
+      const errMd = errNotice.injectSteps?.[0]?.systemMessage?.metadata?.user_markdown ?? "";
       assert.equal(errNotice.injectSteps?.[0]?.systemMessage?.systemMessage, "");
-      assert.match(
-        errNotice.injectSteps?.[0]?.systemMessage?.metadata?.user_markdown ?? "",
-        /^> ℹ️ \*\*Tool Supervisor\*\* · \[app\.ts\]\(file:\/\/.*app\.ts\) · 审查异常已放行（1\/1 组失败 · 详见日志）$/,
-      );
+      assert.match(errMd, /^<details>\n<summary>ℹ️ <strong>Tool Supervisor<\/strong> · <code>app\.ts<\/code> · 审查异常已放行（1\/1 组失败）· \d+\.\ds<\/summary>/);
+      assert.match(errMd, /- \*\*ts-rule\*\*：`Model HTTP 500/);
+      assert.match(errMd, /\n\n<\/details>$/);
     } finally {
       rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -356,7 +358,7 @@ Methods must not take more than 3 parameters.`,
       const md = batchNotice.injectSteps?.[0]?.systemMessage?.metadata?.user_markdown ?? "";
       const lines = md.split("\n");
       assert.equal(lines.length, 3);
-      assert.equal(lines[0], "> **Tool Supervisor** · 全部通过 · `local/m`");
+      assert.equal(lines[0], "> **Tool Supervisor** · 全部通过（2 个文件） · `local/m`");
       assert.match(lines[1], /^> - ✅ \[a\.ts\]\(file:\/\/.*a\.ts\) · 通过 · 1 组 · \d+\.\ds$/);
       assert.match(lines[2], /^> - ✅ \[b\.ts\]\(file:\/\/.*b\.ts\) · 通过 · 1 组 · \d+\.\ds$/);
       assert.doesNotMatch(md, /c\.ts/);
@@ -366,7 +368,7 @@ Methods must not take more than 3 parameters.`,
     }
   });
 
-  it("disambiguates duplicate basenames across different directories in batch UI", (): void => {
+  it("renders mixed passed blockquote + expandable details, escapes HTML, and truncates >3 rules", (): void => {
     const markdown = formatUiStatusMarkdown([
       {
         filePath: "svc-a/index.ts",
@@ -383,21 +385,29 @@ Methods must not take more than 3 parameters.`,
         filePath: "svc-b/index.ts",
         absolutePath: "/repo/svc-b/index.ts",
         status: "issues",
-        reviewerCount: 2,
-        findingCount: 3,
+        reviewerCount: 4,
+        findingCount: 4,
         errorCount: 0,
         models: ["local/m"],
         durationMs: 2400,
         createdAt: Date.now(),
+        issues: [
+          {
+            reviewerName: "ts-group",
+            model: "local/m",
+            summary: "4 issues",
+            findings: [
+              { line: 10, ruleGroup: "rule<1>", message: "Fix 1" },
+              { line: 20, ruleGroup: "rule-2", message: "Fix 2" },
+              { line: 30, ruleGroup: "rule-3", message: "Fix 3" },
+              { line: 40, ruleGroup: "rule-4", message: "Fix 4" },
+            ],
+          },
+        ],
       },
     ]);
-    assert.equal(
-      markdown,
-      [
-        "> **Tool Supervisor** · 1 项发现问题 · 1 项通过 · `local/m`",
-        "> - ✅ [svc-a/index.ts](file:///repo/svc-a/index.ts) · 通过 · 2 组 · 1.2s",
-        "> - ⚠️ [svc-b/index.ts](file:///repo/svc-b/index.ts) · **发现 3 条问题**（已反馈修正） · 2 组 · 2.4s",
-      ].join("\n"),
-    );
+    assert.match(markdown, /^> ✅ \*\*Tool Supervisor\*\* · \[svc-a\/index\.ts\]\(file:\/\/\/repo\/svc-a\/index\.ts\) · 通过 · 2 组 · `local\/m` · 1\.2s\n\n<details>/);
+    assert.match(markdown, /<code>rule&lt;1&gt;<\/code>、<code>rule-2<\/code>、<code>rule-3<\/code> 等 4 项/);
+    assert.match(markdown, /\[L10\]\(file:\/\/\/repo\/svc-b\/index\.ts#L10\) `\[rule<1>\]` Fix 1/);
   });
 });

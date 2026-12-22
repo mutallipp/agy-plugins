@@ -228,43 +228,40 @@ export async function handlePostToolUse(
   );
 
   const issues: ReviewerFindings[] = [];
-  let errorCount = 0;
+  const failures: ReviewerFailure[] = [];
   for (const outcome of outcomes) {
     if (!outcome) continue;
     if ("error" in outcome) {
-      errorCount += 1;
+      failures.push(outcome);
       appendLog(`reviewer ${outcome.reviewerName} failed: ${outcome.error}`, deps.disableLog);
       continue;
     }
     issues.push(outcome);
   }
 
+  const hasIssues = issues.length > 0;
+  const hasFailures = failures.length > 0;
   const findingCount = issues.reduce((sum, item) => sum + item.findings.length, 0);
   if (supervisorConfig.showUiStatus) {
-    const status =
-      issues.length > 0
-        ? "issues"
-        : errorCount === matchedReviewers.length
-          ? "error"
-          : "passed";
-    enqueueUiStatus(
-      convId,
-      {
-        filePath: displayPath,
-        absolutePath: targetPath,
-        status,
-        reviewerCount: matchedReviewers.length,
-        findingCount,
-        errorCount,
-        models: [...usedModels],
-        durationMs: Math.round(performance.now() - startedAt),
-        createdAt: Date.now(),
-      },
-      deps.uiQueueDir,
-    );
+    const base = {
+      filePath: displayPath,
+      absolutePath: targetPath,
+      reviewerCount: matchedReviewers.length,
+      findingCount,
+      errorCount: failures.length,
+      models: [...usedModels],
+      durationMs: Math.round(performance.now() - startedAt),
+      createdAt: Date.now(),
+    };
+    const entry = hasIssues
+      ? { ...base, status: "issues" as const, issues, ...(hasFailures ? { errors: failures } : {}) }
+      : failures.length === matchedReviewers.length
+        ? { ...base, status: "error" as const, errors: failures }
+        : { ...base, status: "passed" as const, ...(hasFailures ? { errors: failures } : {}) };
+    enqueueUiStatus(convId, entry, deps.uiQueueDir);
   }
 
-  if (issues.length === 0) return {};
+  if (!hasIssues) return {};
 
   const original = formatOriginalResult(input, targetPath);
   const feedback = formatFindingsBlock(displayPath, issues);

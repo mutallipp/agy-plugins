@@ -5,6 +5,24 @@ import { pathToFileURL } from "node:url";
 
 export type UiStatusKind = "passed" | "issues" | "error";
 
+export interface UiStatusFinding {
+  line?: number;
+  ruleGroup?: string;
+  message: string;
+}
+
+export interface UiStatusIssueGroup {
+  reviewerName: string;
+  model: string;
+  summary: string;
+  findings: UiStatusFinding[];
+}
+
+export interface UiStatusErrorItem {
+  reviewerName: string;
+  error: string;
+}
+
 export interface UiStatusEntry {
   filePath: string;
   absolutePath?: string;
@@ -15,11 +33,15 @@ export interface UiStatusEntry {
   models: string[];
   durationMs: number;
   createdAt: number;
+  issues?: UiStatusIssueGroup[];
+  errors?: UiStatusErrorItem[];
 }
 
 const DEFAULT_QUEUE_DIR = path.join(os.tmpdir(), "agy-tool-supervisor-ui");
 const MAX_FILE_AGE_MS = 60 * 60 * 1000;
 const MAX_ENTRY_AGE_MS = 10 * 60 * 1000;
+const MAX_SUMMARY_RULES = 3;
+const MAX_DETAIL_TEXT_CHARS = 240;
 
 function sanitizeKey(raw: string): string {
   return raw.replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 120) || "default";
@@ -62,20 +84,50 @@ export function enqueueUiStatus(
   }
 }
 
-function isValidUiStatusEntry(value: unknown): value is UiStatusEntry {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
-  const record = value as Record<string, unknown>;
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function isValidFinding(value: unknown): value is UiStatusFinding {
+  if (!isRecord(value)) return false;
   return (
-    typeof record.filePath === "string" &&
-    (record.absolutePath === undefined || typeof record.absolutePath === "string") &&
-    (record.status === "passed" || record.status === "issues" || record.status === "error") &&
-    typeof record.reviewerCount === "number" &&
-    typeof record.findingCount === "number" &&
-    typeof record.errorCount === "number" &&
-    Array.isArray(record.models) &&
-    record.models.every((item): item is string => typeof item === "string") &&
-    typeof record.durationMs === "number" &&
-    typeof record.createdAt === "number"
+    typeof value.message === "string" &&
+    (value.line === undefined || (typeof value.line === "number" && Number.isSafeInteger(value.line) && value.line > 0)) &&
+    (value.ruleGroup === undefined || typeof value.ruleGroup === "string")
+  );
+}
+
+function isValidIssueGroup(value: unknown): value is UiStatusIssueGroup {
+  if (!isRecord(value)) return false;
+  return (
+    typeof value.reviewerName === "string" &&
+    typeof value.model === "string" &&
+    typeof value.summary === "string" &&
+    Array.isArray(value.findings) &&
+    value.findings.every(isValidFinding)
+  );
+}
+
+function isValidErrorItem(value: unknown): value is UiStatusErrorItem {
+  if (!isRecord(value)) return false;
+  return typeof value.reviewerName === "string" && typeof value.error === "string";
+}
+
+function isValidUiStatusEntry(value: unknown): value is UiStatusEntry {
+  if (!isRecord(value)) return false;
+  return (
+    typeof value.filePath === "string" &&
+    (value.absolutePath === undefined || typeof value.absolutePath === "string") &&
+    (value.status === "passed" || value.status === "issues" || value.status === "error") &&
+    typeof value.reviewerCount === "number" &&
+    typeof value.findingCount === "number" &&
+    typeof value.errorCount === "number" &&
+    Array.isArray(value.models) &&
+    value.models.every((item): item is string => typeof item === "string") &&
+    typeof value.durationMs === "number" &&
+    typeof value.createdAt === "number" &&
+    (value.issues === undefined || (Array.isArray(value.issues) && value.issues.every(isValidIssueGroup))) &&
+    (value.errors === undefined || (Array.isArray(value.errors) && value.errors.every(isValidErrorItem)))
   );
 }
 
@@ -123,18 +175,30 @@ export function drainUiStatuses(
   return raw === null ? [] : parseValidEntries(raw, now);
 }
 
+function escapeHtml(text: string): string {
+  return text
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+
+function truncateText(text: string, maxChars = MAX_DETAIL_TEXT_CHARS): string {
+  const compact = text.replace(/\s+/g, " ").trim();
+  return compact.length <= maxChars ? compact : `${compact.slice(0, maxChars - 1)}…`;
+}
+
 function formatDurationSeconds(durationMs: number): string {
   return (Math.max(0, durationMs) / 1000).toFixed(1);
 }
 
-function resolveStatusIcon(status: UiStatusKind): string {
-  if (status === "issues") return "⚠️";
-  if (status === "error") return "ℹ️";
-  return "✅";
-}
-
 function getEntryKeyPath(entry: UiStatusEntry): string {
   return entry.absolutePath ?? entry.filePath;
+}
+
+function resolveAbsoluteFileUrl(entry: UiStatusEntry): string | undefined {
+  const absPath = entry.absolutePath ?? (path.isAbsolute(entry.filePath) ? entry.filePath : undefined);
+  return absPath ? pathToFileURL(absPath).href : undefined;
 }
 
 function collectDisambiguatedBasenames(entries: UiStatusEntry[]): Set<string> {
@@ -153,15 +217,15 @@ function collectDisambiguatedBasenames(entries: UiStatusEntry[]): Set<string> {
   return duplicates;
 }
 
-function formatFileLink(entry: UiStatusEntry, duplicateBasenames: Set<string>): string {
+function resolveDisplayLabel(entry: UiStatusEntry, duplicateBasenames: Set<string>): string {
   const rawPath = getEntryKeyPath(entry);
   const base = path.basename(rawPath);
   const parent = path.basename(path.dirname(rawPath));
-  const label = duplicateBasenames.has(base) && parent && parent !== "."
-    ? `${parent}/${base}`
-    : base;
-  const absPath = entry.absolutePath ?? (path.isAbsolute(entry.filePath) ? entry.filePath : undefined);
-  return absPath ? `[${label}](${pathToFileURL(absPath).href})` : `\`${label}\``;
+  return duplicateBasenames.has(base) && parent && parent !== "." ? `${parent}/${base}` : base;
+}
+
+function formatFileLink(label: string, fileUrl?: string): string {
+  return fileUrl ? `[${label}](${fileUrl})` : `\`${label}\``;
 }
 
 function resolveSharedModel(entries: UiStatusEntry[]): string | undefined {
@@ -175,58 +239,133 @@ function resolveSharedModel(entries: UiStatusEntry[]): string | undefined {
   return shared;
 }
 
-function formatEntryBody(entry: UiStatusEntry, includeModels: boolean): string {
+function summarizeHitRules(entry: UiStatusEntry): string[] {
+  const unique = new Set<string>();
+  for (const group of entry.issues ?? []) {
+    if (group.findings.length === 0) {
+      unique.add(group.reviewerName);
+      continue;
+    }
+    for (const finding of group.findings) {
+      unique.add(finding.ruleGroup ?? group.reviewerName);
+    }
+  }
+  return [...unique];
+}
+
+function formatRuleSummaryHtml(ruleNames: string[]): string {
+  if (ruleNames.length === 0) return "";
+  const shown = ruleNames.slice(0, MAX_SUMMARY_RULES).map((name): string => `<code>${escapeHtml(name)}</code>`);
+  const suffix = ruleNames.length > MAX_SUMMARY_RULES ? ` 等 ${ruleNames.length} 项` : "";
+  return `（${shown.join("、")}${suffix}）`;
+}
+
+function formatFindingLine(finding: UiStatusFinding, reviewerName: string, fileUrl?: string): string {
+  const linePrefix = finding.line !== undefined
+    ? (fileUrl ? `[L${finding.line}](${fileUrl}#L${finding.line}) ` : `\`L${finding.line}\` `)
+    : "";
+  const groupPrefix = finding.ruleGroup && finding.ruleGroup !== reviewerName
+    ? `\`[${finding.ruleGroup}]\` `
+    : "";
+  return `  - ${linePrefix}${groupPrefix}${truncateText(finding.message)}`;
+}
+
+function formatErrorLines(errors: UiStatusErrorItem[] | undefined, fallbackCount: number): string[] {
+  if (!errors || errors.length === 0) {
+    return fallbackCount > 0 ? [`- ${fallbackCount} 组审查失败，详见临时目录日志 \`agy-tool-supervisor.log\`。`] : [];
+  }
+  return errors.map((item): string => `- **${item.reviewerName}**：\`${truncateText(item.error)}\``);
+}
+
+function formatDetailsBlock(summaryHtml: string, bodyLines: string[]): string {
+  return [
+    "<details>",
+    `<summary>${summaryHtml}</summary>`,
+    "",
+    ...bodyLines,
+    "",
+    "</details>",
+  ].join("\n");
+}
+
+function formatIssueDetailsBody(entry: UiStatusEntry, fileLink: string, fileUrl?: string): string[] {
+  const bodyLines: string[] = [`文件：${fileLink}（已反馈给 Agent 修正）`];
+  const groups = entry.issues ?? [];
+  if (groups.length > 0) {
+    bodyLines.push("");
+    for (const group of groups) {
+      bodyLines.push(`- **${group.reviewerName}**`);
+      for (const finding of group.findings) {
+        bodyLines.push(formatFindingLine(finding, group.reviewerName, fileUrl));
+      }
+    }
+  }
+  const errorLines = formatErrorLines(entry.errors, 0);
+  if (errorLines.length > 0) {
+    bodyLines.push("", "失败规则组：", ...errorLines);
+  }
+  return bodyLines;
+}
+
+function formatExpandableEntry(entry: UiStatusEntry, duplicateBasenames: Set<string>): string {
+  const label = resolveDisplayLabel(entry, duplicateBasenames);
+  const escapedLabel = `<code>${escapeHtml(label)}</code>`;
+  const fileUrl = resolveAbsoluteFileUrl(entry);
+  const fileLink = formatFileLink(label, fileUrl);
   const seconds = formatDurationSeconds(entry.durationMs);
-  const modelPart = includeModels && entry.models.length > 0 ? ` · \`${entry.models.join(", ")}\`` : "";
+  const modelHtml = entry.models.length > 0 ? ` · <code>${escapeHtml(entry.models.join(", "))}</code>` : "";
+
   if (entry.status === "issues") {
-    return `**发现 ${entry.findingCount} 条问题**（已反馈修正） · ${entry.reviewerCount} 组${modelPart} · ${seconds}s`;
+    const rulesHtml = formatRuleSummaryHtml(summarizeHitRules(entry));
+    const summary = `⚠️ <strong>Tool Supervisor</strong> · ${escapedLabel} · <strong>发现 ${entry.findingCount} 条问题</strong>${rulesHtml} · ${entry.reviewerCount} 组${modelHtml} · ${seconds}s`;
+    return formatDetailsBlock(summary, formatIssueDetailsBody(entry, fileLink, fileUrl));
   }
+
+  const errorLines = formatErrorLines(entry.errors, entry.errorCount);
   if (entry.status === "error") {
-    return `审查异常已放行（${entry.errorCount}/${entry.reviewerCount} 组失败 · 详见日志）`;
+    const summary = `ℹ️ <strong>Tool Supervisor</strong> · ${escapedLabel} · 审查异常已放行（${entry.errorCount}/${entry.reviewerCount} 组失败）· ${seconds}s`;
+    return formatDetailsBlock(summary, [`文件：${fileLink}`, "", ...errorLines]);
   }
-  const errSuffix = entry.errorCount > 0 ? ` · ${entry.errorCount} 组失败已忽略` : "";
-  return `通过 · ${entry.reviewerCount} 组${modelPart} · ${seconds}s${errSuffix}`;
+
+  const summary = `✅ <strong>Tool Supervisor</strong> · ${escapedLabel} · 通过（${entry.errorCount} 组失败已忽略）· ${entry.reviewerCount} 组${modelHtml} · ${seconds}s`;
+  return formatDetailsBlock(summary, [`文件：${fileLink}`, "", ...errorLines]);
 }
 
-function formatBatchHeader(entries: UiStatusEntry[], sharedModel?: string): string {
-  let passedCount = 0;
-  let issueCount = 0;
-  let errorCount = 0;
-  for (const entry of entries) {
-    if (entry.status === "issues") issueCount += 1;
-    else if (entry.status === "error") errorCount += 1;
-    else passedCount += 1;
-  }
-  const parts: string[] = [];
-  if (issueCount === 0 && errorCount === 0) {
-    parts.push("全部通过");
-  } else {
-    if (issueCount > 0) parts.push(`${issueCount} 项发现问题`);
-    if (errorCount > 0) parts.push(`${errorCount} 项异常放行`);
-    if (passedCount > 0) parts.push(`${passedCount} 项通过`);
-  }
-  if (sharedModel) parts.push(`\`${sharedModel}\``);
-  return parts.join(" · ");
-}
-
-/** 将队列记录格式化为紧凑的 Markdown 引用块（单条一行，多条分组列表）。 */
-export function formatUiStatusMarkdown(entries: UiStatusEntry[]): string {
-  if (entries.length === 0) return "";
-  const duplicateBasenames = collectDisambiguatedBasenames(entries);
+function formatPassedBlock(entries: UiStatusEntry[], duplicateBasenames: Set<string>): string {
   if (entries.length === 1) {
     const entry = entries[0];
-    const icon = resolveStatusIcon(entry.status);
-    const link = formatFileLink(entry, duplicateBasenames);
-    return `> ${icon} **Tool Supervisor** · ${link} · ${formatEntryBody(entry, true)}`;
+    const label = resolveDisplayLabel(entry, duplicateBasenames);
+    const link = formatFileLink(label, resolveAbsoluteFileUrl(entry));
+    const modelPart = entry.models.length > 0 ? ` · \`${entry.models.join(", ")}\`` : "";
+    const seconds = formatDurationSeconds(entry.durationMs);
+    return `> ✅ **Tool Supervisor** · ${link} · 通过 · ${entry.reviewerCount} 组${modelPart} · ${seconds}s`;
   }
 
   const sharedModel = resolveSharedModel(entries);
-  const header = formatBatchHeader(entries, sharedModel);
-  const includeModels = sharedModel === undefined;
+  const modelHeader = sharedModel ? ` · \`${sharedModel}\`` : "";
   const rows = entries.map((entry): string => {
-    const icon = resolveStatusIcon(entry.status);
-    const link = formatFileLink(entry, duplicateBasenames);
-    return `> - ${icon} ${link} · ${formatEntryBody(entry, includeModels)}`;
+    const label = resolveDisplayLabel(entry, duplicateBasenames);
+    const link = formatFileLink(label, resolveAbsoluteFileUrl(entry));
+    const modelPart = sharedModel === undefined && entry.models.length > 0 ? ` · \`${entry.models.join(", ")}\`` : "";
+    const seconds = formatDurationSeconds(entry.durationMs);
+    return `> - ✅ ${link} · 通过 · ${entry.reviewerCount} 组${modelPart} · ${seconds}s`;
   });
-  return [`> **Tool Supervisor** · ${header}`, ...rows].join("\n");
+  return [`> **Tool Supervisor** · 全部通过（${entries.length} 个文件）${modelHeader}`, ...rows].join("\n");
+}
+
+/** 将队列记录格式化为紧凑 UI：纯通过维持引用块，有问题/异常渲染可折叠 `<details>` 明细。 */
+export function formatUiStatusMarkdown(entries: UiStatusEntry[]): string {
+  if (entries.length === 0) return "";
+  const duplicateBasenames = collectDisambiguatedBasenames(entries);
+  const plainPassed = entries.filter((entry): boolean => entry.status === "passed" && entry.errorCount === 0);
+  const expandable = entries.filter((entry): boolean => entry.status !== "passed" || entry.errorCount > 0);
+
+  const blocks: string[] = [];
+  if (plainPassed.length > 0) {
+    blocks.push(formatPassedBlock(plainPassed, duplicateBasenames));
+  }
+  for (const entry of expandable) {
+    blocks.push(formatExpandableEntry(entry, duplicateBasenames));
+  }
+  return blocks.join("\n\n");
 }
